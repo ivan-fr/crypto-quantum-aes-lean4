@@ -1,0 +1,49 @@
+import QuantumAES.Main
+
+/-! # Strict Pure-Kernel Axiom Audit (`#print axioms` on every master & record theorem) -/
+
+#print axioms QuantumAES.aesMul_inv
+#print axioms QuantumAES.aesSbox_eq_fips197Table
+#print axioms QuantumAES.dillon2010_eq_fides2013_affine
+#print axioms QuantumAES.dillon2010_apn
+#print axioms QuantumAES.aes_gidney_frontier_certified
+#print axioms QuantumAES.aes_nct_frontier_certified
+#print axioms QuantumAES.dillon2010_quantum_certified
+#print axioms QuantumAES.aesGidneyTD3C1_correct
+#print axioms QuantumAES.aesGidneyTD3C1_metrics
+#print axioms QuantumAES.aesGidneyTD3C2_correct
+#print axioms QuantumAES.aesGidneyTD3C2_metrics
+#print axioms QuantumAES.aesGidneyTD4W76C1_correct
+#print axioms QuantumAES.aesGidneyTD4W76C1_metrics
+#print axioms QuantumAES.aesGidneyTD4W84C2_correct
+#print axioms QuantumAES.aesGidneyTD4W84C2_metrics
+#print axioms QuantumAES.aesGidneyTD4_33AndC1_correct
+#print axioms QuantumAES.aesGidneyTD4_33AndC1_metrics
+#print axioms QuantumAES.aesGidneyTD4_33AndC2_correct
+#print axioms QuantumAES.aesGidneyTD4_33AndC2_metrics
+#print axioms QuantumAES.aesGidneyTD6C1_correct
+#print axioms QuantumAES.aesGidneyTD6C1_metrics
+#print axioms QuantumAES.aesGidneyTD6C2_correct
+#print axioms QuantumAES.aesGidneyTD6C2_metrics
+#print axioms QuantumAES.aesGidneyTD5_32AndC1_correct
+#print axioms QuantumAES.aesGidneyTD5_32AndC1_metrics
+#print axioms QuantumAES.aesGidneyTD7_32AndC1_correct
+#print axioms QuantumAES.aesGidneyTD7_32AndC1_metrics
+#print axioms QuantumAES.aesNctW20C1_correct
+#print axioms QuantumAES.aesNctW20C1_metrics
+#print axioms QuantumAES.aesNctW20C2_correct
+#print axioms QuantumAES.aesNctW20C2_metrics
+#print axioms QuantumAES.aesNctW21C1_correct
+#print axioms QuantumAES.aesNctW21C1_metrics
+#print axioms QuantumAES.aesNctW25_46ToffC1_correct
+#print axioms QuantumAES.aesNctW25_46ToffC1_metrics
+#print axioms QuantumAES.aesNctW26_48ToffC1_correct
+#print axioms QuantumAES.aesNctW26_48ToffC1_metrics
+#print axioms QuantumAES.aesNctW30_TD18C1_correct
+#print axioms QuantumAES.aesNctW30_TD18C1_metrics
+#print axioms QuantumAES.aesNctTD6C1_correct
+#print axioms QuantumAES.aesNctTD6C1_metrics
+#print axioms QuantumAES.dillon2010GidneyTD3C1_correct
+#print axioms QuantumAES.dillon2010GidneyTD3C1_metrics
+#print axioms QuantumAES.dillon2010GidneyTD3C2_correct
+#print axioms QuantumAES.dillon2010GidneyTD3C2_metrics

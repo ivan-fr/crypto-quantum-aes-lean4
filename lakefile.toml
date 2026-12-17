@@ -1,0 +1,6 @@
+name = "QuantumAES"
+version = "1.0.0"
+defaultTargets = ["QuantumAES"]
+
+[[lean_lib]]
+name = "QuantumAES"

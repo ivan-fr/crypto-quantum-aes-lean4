@@ -1,0 +1,30 @@
+# Lean 4 / Lake build artifacts
+.lake/
+build/
+
+# Compiled C99 verifier binary
+c99/verify_quantum_aes
+
+# LaTeX build intermediates
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.bbl
+paper/*.blg
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+
+# Python / OS artifacts
+__pycache__/
+*.pyc
+.DS_Store
+
+# Never commit private solvers or scratch files
+rust/
+engine/
+private/
+search/
+scratch/
+*.local.*
