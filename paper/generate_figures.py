@@ -341,7 +341,7 @@ def make_fig3_layer_profiles() -> None:
 
     fig, axes = plt.subplots(1, 3, figsize=(11.0, 3.85), dpi=300, sharey=True)
     configs = [
-        (axes[0], prof_td3,    "(a) Optimal $T$-Depth $3$ (42 AND)\n$W_{\\mathrm{and}}=68,\\; W_{\\mathrm{CT}}=89$"),
+        (axes[0], prof_td3,    "(a) Model-Minimal $T$-Depth $3$ (42 AND)\n$W_{\\mathrm{and}}=68,\\; W_{\\mathrm{CT}}=89$"),
         (axes[1], prof_td4,    "(b) Minimum $T$-Depth $4$ Width (42 AND)\n$W_{\\mathrm{and}}=64,\\; W_{\\mathrm{CT}}=76$"),
         (axes[2], prof_td4_33, "(c) $T=132$ Dominance $T$-Depth $4$ (33 AND)\n$W_{\\mathrm{and}}=65,\\; W_{\\mathrm{CT}}=83$"),
     ]

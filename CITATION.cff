@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use these formally verified reversible quantum S-box circuits or Lean 4 proofs, please cite this work."
 title: "Formally Verified Reversible Quantum Circuits for the FIPS-197 AES and Dillon 6-Bit APN S-Boxes in Pure-Kernel Lean 4"
-version: "1.0.0"
+version: "1.1.0"
 type: software
 authors:
   - family-names: "Bešević"

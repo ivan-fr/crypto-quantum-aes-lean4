@@ -1,4 +1,4 @@
-name: Verify Quantum AES & Dillon APN S-Box Records
+name: Verify Quantum AES & Dillon APN S-Box Circuits (v1.1.0)
 
 on:
   push:
@@ -8,39 +8,39 @@ on:
 
 jobs:
   python:
-    name: Verifier 1 (Python 3 stdlib + SHA-256 + Lean sync)
+    name: Verifier 1 (Python 3 stdlib ← data/*.json + 3-way sync + complex gadget tests)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run zero-float Python verifier & JSON-to-Lean bit-for-bit sync
+      - name: Run Python verifier, 3-way format sync (.json/.lean/.qasm) & exact Z[omega][1/2] gadget tests
         run: python3 python/verify_quantum_aes.py
 
   c99:
-    name: Verifier 2 (Strict C99 -Wall -Wextra -Werror)
+    name: Verifier 2 (Strict C99 ← qasm/*.qasm, zero JSON, -Wall -Wextra -Werror)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile strict C99 and verify all 19 circuits
+      - name: Compile strict C99 and verify all 19 OpenQASM 2.0 circuits directly
         run: |
           gcc -std=c99 -O2 -Wall -Wextra -Werror -o c99/verify_quantum_aes c99/verify_quantum_aes.c
           ./c99/verify_quantum_aes
 
   julia:
-    name: Verifier 3 (Pure Julia stdlib)
+    name: Verifier 3 (Pure Julia stdlib ← QuantumAES/Records/*.lean, zero JSON)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
         with:
           version: "1.11"
-      - name: Run pure-stdlib Julia verifier
+      - name: Run decoupled pure-stdlib Julia verifier directly on Lean record files
         run: julia --startup-file=no julia/verify_quantum_aes.jl
 
   lean:
-    name: Pure-Kernel Lean 4.37.0 Proof & Axiom Audit
+    name: Pure-Kernel Lean 4.37.0 Proof & 81-Theorem Axiom Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ jobs:
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
       - name: Build pure-kernel Lean 4.37.0 proof library
         run: lake build
-      - name: Verify #print axioms (strictly standard Lean axioms)
+      - name: Verify #print axioms (81 audited theorems, strictly standard Lean axioms)
         run: |
           lake env lean QuantumAES/Audit.lean | tee /tmp/axioms.txt
           python3 - <<'PYEOF'
@@ -63,13 +63,13 @@ jobs:
               out,
               flags=re.S,
           )
-          assert len(entries) == 45, f"Expected 45 audited theorems, got {len(entries)}"
+          assert len(entries) == 81, f"Expected 81 audited theorems, got {len(entries)}"
           for name, raw in entries:
               axs = {a.strip() for a in raw.split(",") if a.strip()}
               if not axs.issubset(allowed):
                   print(f"ERROR: Non-standard axiom in {name}: {axs - allowed}")
                   sys.exit(1)
-          print(f"[PASS] All {len(entries)} audited theorems depend strictly on standard Lean 4.37.0 axioms.")
+          print(f"[PASS] All {len(entries)}/81 audited theorems depend strictly on standard Lean 4.37.0 axioms.")
           PYEOF
       - name: Nested-comment-aware forbidden-token scan
         run: |

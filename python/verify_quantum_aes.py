@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
 """
-Independent Zero-Float Verifier #1 (Pure Python 3 stdlib, ZERO floats).
+Independent Verifier #1 (Pure Python 3 stdlib).
 
 Verifies:
-  1. SHA-256 integrity of all 19 circuits listed in data/SHA256SUMS.txt.
-  2. Algebraic FIPS-197 AES S-box over GF(2^8) = F_2[x]/(x^8+x^4+x^3+x+1).
-  3. Exact Dillon (2010) 6-bit APN permutation (delta = 2, bijective) and its
-     exact input-affine equivalence to FIDES (CHES 2013):
-       S_Dillon2010(x) = S_FIDES2013(1 ^ M x).
-  4. Exhaustive bit-sliced simulation of all 19 circuits (256/256 for AES,
-     64/64 for Dillon 2010), plus arbitrary-b verification for every C2 circuit,
-     strict |0>-target precondition before every AND and postcondition after
-     every AND_dg, clean ancilla uncomputation, and exact recount of width,
-     W_CT, T-count, T-depth, Toffoli-depth, Full-depth, and gate counts.
-  5. Bit-for-bit synchronization between data/*.json and QuantumAES/Records/*.lean.
+  1. SHA-256 integrity of BOTH data/SHA256SUMS.txt (19 JSON files) AND qasm/SHA256SUMS.txt (19 OpenQASM 2.0 files).
+  2. From-scratch algebraic FIPS-197 AES S-box over GF(2^8) = F_2[x]/(x^8+x^4+x^3+x+1) + 0x63
+     (zero hardcoded lookup table).
+  3. From-scratch algebraic Dillon (2010) 6-bit APN permutation via the GF(2^3) Open Butterfly
+     H(x, y) = ((x ^ y^3)^5 ^ t*y, (y ^ t*u)^3 ^ u^3) + exact affine equivalence (zero hardcoded table!),
+     APN differential uniformity (delta = 2), algebraic degrees (AES deg = 7, Dillon deg = 4),
+     and exact input-affine equivalence to FIDES (CHES 2013): S_Dillon2010(x) = S_FIDES2013(1 ^ M x).
+  4. Exhaustive bit-sliced simulation of all 19 data/*.json circuits (256/256 for AES, 64/64 for Dillon 2010),
+     arbitrary-b verification for every C2 circuit, strict |0>-target precondition before every AND and
+     postcondition after every AND_dg, clean ancilla uncomputation, and exact recount of all metrics.
+  5. 3-WAY BIT-FOR-BIT CROSS-FORMAT EQUIVALENCE:
+     data/*.json  ===  QuantumAES/Records/*.lean  ===  qasm/*.qasm  (19/19 exact matches).
+  6. INDEPENDENT COMPLEX-AMPLITUDE & EXACT Z[omega][1/2] DYADIC STATE-VECTOR UNIT TESTS for:
+     - 7-T Clifford+T Toffoli (CCX) on arbitrary entangled 4-qubit superpositions,
+     - 4-T Gidney (2018) Fig. 4 AND AND 4-qubit T-depth-1 parallel Gidney AND (with clean |0> aux),
+     - Measurement-based Gidney AND_dg (H(t) + projective M_Z(m) + sqrt(2) renormalization + X(t)^m + CZ(a,b)^m),
+       checking exact P(m=0) = P(m=1) = 1/2 (EXACT 0 error in Z[omega][1/2] and < 1e-15 in complex)
+       and ZERO relative phase error across all amplitudes!
 """
 
+import cmath
 import hashlib
 import json
+import math
 import pathlib
 import re
 import sys
@@ -25,6 +34,7 @@ import sys
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "data"
+QASM_DIR = REPO_ROOT / "qasm"
 LEAN_RECS_DIR = REPO_ROOT / "QuantumAES" / "Records"
 
 LEAN_SYNC_MAP = [
@@ -49,13 +59,6 @@ LEAN_SYNC_MAP = [
     ("dillon_2010_gidney_td3_11and_c2.json","Dillon2010GidneyTD3C2.lean"),
 ]
 
-DILLON_2010_6BIT = [
-     0, 54, 48, 13, 15, 18, 53, 35, 25, 63, 45, 52,  3, 20, 41, 33,
-    59, 36,  2, 34, 10,  8, 57, 37, 60, 19, 42, 14, 50, 26, 58, 24,
-    39, 27, 21, 17, 16, 29,  1, 62, 47, 40, 51, 56,  7, 43, 44, 38,
-    31, 11,  4, 28, 61, 46,  5, 49,  9,  6, 23, 32, 30, 12, 55, 22,
-]
-
 FIDES_2013_6BIT = [
     54,  0, 48, 13, 15, 18, 35, 53, 63, 25, 45, 52,  3, 20, 33, 41,
      8, 10, 57, 37, 59, 36, 34,  2, 26, 50, 58, 24, 60, 19, 14, 42,
@@ -63,6 +66,8 @@ FIDES_2013_6BIT = [
     27, 39, 21, 17, 16, 29, 62,  1, 40, 47, 51, 56,  7, 43, 38, 44,
 ]
 
+
+# --- From-Scratch Algebraic Cryptographic Standards ---
 
 def gf256_mul(a: int, b: int) -> int:
     r = 0
@@ -113,32 +118,87 @@ def make_fips197_aes_sbox() -> list[int]:
     return sb
 
 
-def verify_dillon_and_fides() -> None:
-    assert len(DILLON_2010_6BIT) == 64 and len(set(DILLON_2010_6BIT)) == 64
-    assert len(FIDES_2013_6BIT) == 64 and len(set(FIDES_2013_6BIT)) == 64
+def gf8_mul(a: int, b: int) -> int:
+    r = 0
+    for _ in range(3):
+        if b & 1:
+            r ^= a
+        hi = a & 4
+        a = (a << 1) & 7
+        if hi:
+            a ^= 3
+        b >>= 1
+    return r
+
+
+def gf8_pow(a: int, e: int) -> int:
+    r = 1
+    for _ in range(e):
+        r = gf8_mul(r, a)
+    return r
+
+
+def apply_mat6(cols: tuple[int, ...], x: int) -> int:
+    r = 0
+    for i in range(6):
+        if (x >> i) & 1:
+            r ^= cols[i]
+    return r
+
+
+def make_dillon_2010_sbox() -> list[int]:
+    l_in = (34, 8, 60, 6, 4, 5)
+    l_out = (53, 14, 45, 43, 1, 33)
+    sb = []
+    for z in range(64):
+        xy = apply_mat6(l_in, z) ^ 9
+        x, y = xy & 7, (xy >> 3) & 7
+        u = gf8_pow(x ^ gf8_pow(y, 3), 5) ^ gf8_mul(2, y)
+        v = gf8_pow(y ^ gf8_mul(2, u), 3) ^ gf8_pow(u, 3)
+        sb.append(apply_mat6(l_out, (u | (v << 3)) ^ 42))
+    assert len(sb) == 64 and len(set(sb)) == 64
+    assert sb[0] == 0 and sb[1] == 54 and sb[63] == 22
     # APN check (delta = 2)
     max_ddt = 0
     for dx in range(1, 64):
         counts: dict[int, int] = {}
         for x in range(64):
-            dy = DILLON_2010_6BIT[x] ^ DILLON_2010_6BIT[x ^ dx]
+            dy = sb[x] ^ sb[x ^ dx]
             c = counts.get(dy, 0) + 1
             counts[dy] = c
             if c > max_ddt:
                 max_ddt = c
     assert max_ddt == 2, f"Expected APN delta=2, got {max_ddt}"
     # Exact Dillon (2010) <-> FIDES (CHES 2013) affine equivalence
-    cols_m = [1, 3, 5, 8, 21, 48]
+    cols_m = (1, 3, 5, 8, 21, 48)
     for x in range(64):
-        ax = 1
-        for i in range(6):
-            if (x >> i) & 1:
-                ax ^= cols_m[i]
-        assert DILLON_2010_6BIT[x] == FIDES_2013_6BIT[ax], f"Affine mismatch at x={x}"
+        ax = 1 ^ apply_mat6(cols_m, x)
+        assert sb[x] == FIDES_2013_6BIT[ax], f"Affine mismatch at x={x}"
+    return sb
 
 
-def verify_sha256sums() -> list[str]:
-    manifest = DATA_DIR / "SHA256SUMS.txt"
+def check_algebraic_degrees(aes_sbox: list[int], dillon_sbox: list[int]) -> None:
+    def max_deg(tbl: list[int], n: int) -> int:
+        N = 1 << n
+        best = 0
+        for bit in range(n):
+            anf = [(tbl[x] >> bit) & 1 for x in range(N)]
+            for i in range(n):
+                step = 1 << i
+                for m in range(N):
+                    if m & step:
+                        anf[m] ^= anf[m ^ step]
+            d = max(bin(u).count("1") for u in range(N) if anf[u])
+            if d > best:
+                best = d
+        return best
+
+    assert max_deg(aes_sbox, 8) == 7
+    assert max_deg(dillon_sbox, 6) == 4
+
+
+def verify_sha256_manifest(directory: pathlib.Path, ext: str) -> list[str]:
+    manifest = directory / "SHA256SUMS.txt"
     assert manifest.is_file(), f"Missing {manifest}"
     files = []
     for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -146,13 +206,13 @@ def verify_sha256sums() -> list[str]:
         if not line:
             continue
         expected_hash, fname = line.split()
-        fpath = DATA_DIR / fname
-        assert fpath.is_file(), f"Missing data file {fpath}"
+        fpath = directory / fname
+        assert fpath.is_file(), f"Missing file {fpath}"
         actual_hash = hashlib.sha256(fpath.read_bytes()).hexdigest()
-        assert actual_hash == expected_hash, f"SHA-256 mismatch for {fname}"
+        assert actual_hash == expected_hash, f"SHA-256 mismatch for {fpath}"
         files.append(fname)
-    actual_jsons = sorted(p.name for p in DATA_DIR.glob("*.json"))
-    assert sorted(files) == actual_jsons, "SHA256SUMS.txt does not match data/*.json"
+    actual = sorted(p.name for p in directory.glob(f"*{ext}"))
+    assert sorted(files) == actual, f"{manifest} does not match {directory}/*{ext}"
     return sorted(files)
 
 
@@ -164,7 +224,6 @@ def simulate_circuit(data: dict, expected_sbox: list[int], b_init: int, track_gi
     out_wires = data["out_wires"]
     gates = data["gates"]
     model = data["model"]
-    mapping = data["mapping"]
 
     ones = (1 << n_inputs) - 1
     state = [0] * width
@@ -270,10 +329,10 @@ def simulate_circuit(data: dict, expected_sbox: list[int], b_init: int, track_gi
     return gidney_td, gidney_max_par, width + max_extra_aux
 
 
-def verify_one(path: pathlib.Path, aes_sbox: list[int]) -> dict:
+def verify_one(path: pathlib.Path, aes_sbox: list[int], dillon_sbox: list[int]) -> dict:
     data = json.loads(path.read_text(encoding="utf-8"))
     n = data["n_bits"]
-    expected = aes_sbox if n == 8 else DILLON_2010_6BIT
+    expected = aes_sbox if n == 8 else dillon_sbox
     width = data["width"]
     model = data["model"]
     mapping = data["mapping"]
@@ -282,7 +341,6 @@ def verify_one(path: pathlib.Path, aes_sbox: list[int]) -> dict:
 
     g_td, g_max_par, g_w_ct = simulate_circuit(data, expected, 0, is_gidney)
     if mapping == "C2_out_of_place_xor":
-        # Test all-1s, all single-bit basis masks, and complementary pairs
         test_bs = [(1 << n) - 1] + [1 << b for b in range(n)] + [((1 << n) - 1) ^ (1 << b) for b in range(n)]
         for bm in test_bs:
             _, _, ct_b = simulate_circuit(data, expected, bm, is_gidney)
@@ -350,46 +408,270 @@ def verify_one(path: pathlib.Path, aes_sbox: list[int]) -> dict:
     return {"file": path.name, "model": model, "mapping": mapping, "n_bits": n, **recomputed}
 
 
-GATE_RE = re.compile(
+# --- 3-Way Cross-Format Synchronization: data/*.json === QuantumAES/Records/*.lean === qasm/*.qasm ---
+
+LEAN_GATE_RE = re.compile(
     r"\.x\s+(\d+)|\.cnot\s+(\d+)\s+(\d+)|\.toffoli\s+(\d+)\s+(\d+)\s+(\d+)|"
     r"\.gidneyAndDg\s+(\d+)\s+(\d+)\s+(\d+)|\.gidneyAnd\s+(\d+)\s+(\d+)\s+(\d+)"
 )
+QASM_GATE_RE = re.compile(
+    r"^(?:x\s+q\[(\d+)\]|cx\s+q\[(\d+)\],q\[(\d+)\]|ccx\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]|"
+    r"gidney_and\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]|gidney_and_dg\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]);$"
+)
 
 
-def verify_lean_sync() -> None:
+def verify_3way_sync() -> None:
     assert len(LEAN_SYNC_MAP) == 19
     for json_name, lean_name in LEAN_SYNC_MAP:
         data = json.loads((DATA_DIR / json_name).read_text(encoding="utf-8"))
+        # 1. Parse Lean record
         lean_src = (LEAN_RECS_DIR / lean_name).read_text(encoding="utf-8")
         m_w = re.search(r"width\s*:=\s*(\d+)", lean_src)
-        assert m_w is not None, f"Could not parse width in {lean_name}"
-        assert int(m_w.group(1)) == data["width"], f"Width mismatch in {lean_name}"
-        parsed_gates = []
-        for m in GATE_RE.finditer(lean_src):
+        assert m_w is not None and int(m_w.group(1)) == data["width"]
+        lean_gates = []
+        for m in LEAN_GATE_RE.finditer(lean_src):
             if m.group(1) is not None:
-                parsed_gates.append(["X", int(m.group(1))])
+                lean_gates.append(["X", int(m.group(1))])
             elif m.group(2) is not None:
-                parsed_gates.append(["CNOT", int(m.group(2)), int(m.group(3))])
+                lean_gates.append(["CNOT", int(m.group(2)), int(m.group(3))])
             elif m.group(4) is not None:
-                parsed_gates.append(["Toffoli", int(m.group(4)), int(m.group(5)), int(m.group(6))])
+                lean_gates.append(["Toffoli", int(m.group(4)), int(m.group(5)), int(m.group(6))])
             elif m.group(7) is not None:
-                parsed_gates.append(["AND_dg", int(m.group(7)), int(m.group(8)), int(m.group(9))])
+                lean_gates.append(["AND_dg", int(m.group(7)), int(m.group(8)), int(m.group(9))])
             elif m.group(10) is not None:
-                parsed_gates.append(["AND", int(m.group(10)), int(m.group(11)), int(m.group(12))])
-        assert parsed_gates == data["gates"], (
-            f"Gate-list desync between data/{json_name} ({len(data['gates'])} gates) "
-            f"and QuantumAES/Records/{lean_name} ({len(parsed_gates)} gates)"
+                lean_gates.append(["AND", int(m.group(10)), int(m.group(11)), int(m.group(12))])
+        assert lean_gates == data["gates"], f"JSON <-> Lean desync on {json_name}"
+
+        # 2. Parse OpenQASM 2.0 record
+        qasm_path = QASM_DIR / (pathlib.Path(json_name).stem + ".qasm")
+        assert qasm_path.is_file(), f"Missing {qasm_path}"
+        qasm_w = None
+        qasm_gates = []
+        for line in qasm_path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if s.startswith("qreg q["):
+                qasm_w = int(s[7 : s.index("]")])
+                continue
+            m = QASM_GATE_RE.match(s)
+            if m:
+                if m.group(1) is not None:
+                    qasm_gates.append(["X", int(m.group(1))])
+                elif m.group(2) is not None:
+                    qasm_gates.append(["CNOT", int(m.group(2)), int(m.group(3))])
+                elif m.group(4) is not None:
+                    qasm_gates.append(["Toffoli", int(m.group(4)), int(m.group(5)), int(m.group(6))])
+                elif m.group(7) is not None:
+                    qasm_gates.append(["AND", int(m.group(7)), int(m.group(8)), int(m.group(9))])
+                elif m.group(10) is not None:
+                    qasm_gates.append(["AND_dg", int(m.group(10)), int(m.group(11)), int(m.group(12))])
+        assert qasm_w == data["width"], f"JSON <-> QASM width mismatch on {json_name}"
+        assert qasm_gates == data["gates"], f"JSON <-> QASM gate-list desync on {json_name}"
+
+
+# --- Independent Exact Z[omega][1/2] & Complex State-Vector Gadget Verification ---
+
+class Dyc:
+    """Exact element (c0 + c1*w + c2*w^2 + c3*w^3) / 2^k of Z[omega][1/2], omega = e^{i*pi/4}."""
+    __slots__ = ("c0", "c1", "c2", "c3", "k")
+
+    def __init__(self, c0: int, c1: int = 0, c2: int = 0, c3: int = 0, k: int = 0):
+        while k > 0 and ((c0 | c1 | c2 | c3) & 1) == 0:
+            c0 >>= 1; c1 >>= 1; c2 >>= 1; c3 >>= 1; k -= 1
+        if c0 == 0 and c1 == 0 and c2 == 0 and c3 == 0:
+            k = 0
+        self.c0, self.c1, self.c2, self.c3, self.k = c0, c1, c2, c3, k
+
+    def __eq__(self, o: object) -> bool:
+        return isinstance(o, Dyc) and (self.c0, self.c1, self.c2, self.c3, self.k) == (o.c0, o.c1, o.c2, o.c3, o.k)
+
+    def __neg__(self) -> "Dyc":
+        return Dyc(-self.c0, -self.c1, -self.c2, -self.c3, self.k)
+
+    def __add__(self, o: "Dyc") -> "Dyc":
+        if self.k >= o.k:
+            sh = self.k - o.k
+            return Dyc(self.c0 + (o.c0 << sh), self.c1 + (o.c1 << sh), self.c2 + (o.c2 << sh), self.c3 + (o.c3 << sh), self.k)
+        sh = o.k - self.k
+        return Dyc((self.c0 << sh) + o.c0, (self.c1 << sh) + o.c1, (self.c2 << sh) + o.c2, (self.c3 << sh) + o.c3, o.k)
+
+    def __sub__(self, o: "Dyc") -> "Dyc":
+        return self + (-o)
+
+    def __mul__(self, o: "Dyc") -> "Dyc":
+        a0, a1, a2, a3 = self.c0, self.c1, self.c2, self.c3
+        b0, b1, b2, b3 = o.c0, o.c1, o.c2, o.c3
+        return Dyc(
+            a0 * b0 - a1 * b3 - a2 * b2 - a3 * b1,
+            a0 * b1 + a1 * b0 - a2 * b3 - a3 * b2,
+            a0 * b2 + a1 * b1 + a2 * b0 - a3 * b3,
+            a0 * b3 + a1 * b2 + a2 * b1 + a3 * b0,
+            self.k + o.k,
         )
+
+    def conj(self) -> "Dyc":
+        return Dyc(self.c0, -self.c3, -self.c2, -self.c1, self.k)
+
+    def norm_sq(self) -> "Dyc":
+        return self * self.conj()
+
+    def to_complex(self) -> complex:
+        w = cmath.exp(1j * math.pi / 4)
+        return (self.c0 + self.c1 * w + self.c2 * 1j + self.c3 * (w ** 3)) / (1 << self.k)
+
+
+D_ZERO = Dyc(0)
+D_ONE = Dyc(1)
+D_HALF = Dyc(1, 0, 0, 0, 1)
+D_OMEGA = Dyc(0, 1, 0, 0, 0)
+D_OMEGA_INV = Dyc(0, 0, 0, -1, 0)
+D_I = Dyc(0, 0, 1, 0, 0)
+D_SQRT2 = Dyc(0, 1, 0, -1, 0)
+D_INV_SQRT2 = Dyc(0, 1, 0, -1, 1)
+
+
+def verify_complex_quantum_gadgets() -> None:
+    def apply_x(st, n, t):
+        return [st[s ^ (1 << t)] for s in range(1 << n)]
+
+    def apply_diag(st, n, q, phase):
+        return [phase * st[s] if ((s >> q) & 1) else st[s] for s in range(1 << n)]
+
+    def apply_h(st, n, t, inv_s2):
+        out = [None] * (1 << n)
+        for s in range(1 << n):
+            if (s >> t) & 1:
+                out[s] = inv_s2 * (st[s ^ (1 << t)] - st[s])
+            else:
+                out[s] = inv_s2 * (st[s] + st[s ^ (1 << t)])
+        return out
+
+    def apply_cnot(st, n, c, t):
+        return [st[s ^ (1 << t)] if ((s >> c) & 1) else st[s] for s in range(1 << n)]
+
+    def apply_cz(st, n, a, b):
+        return [-st[s] if (((s >> a) & 1) and ((s >> b) & 1)) else st[s] for s in range(1 << n)]
+
+    def toffoli_7t(st, n, a, b, t, w, winv, inv_s2):
+        s = apply_h(st, n, t, inv_s2)
+        s = apply_cnot(s, n, b, t)
+        s = apply_diag(s, n, t, winv)
+        s = apply_cnot(s, n, a, t)
+        s = apply_diag(s, n, t, w)
+        s = apply_cnot(s, n, b, t)
+        s = apply_diag(s, n, t, winv)
+        s = apply_cnot(s, n, a, t)
+        s = apply_diag(s, n, b, w)
+        s = apply_diag(s, n, t, w)
+        s = apply_h(s, n, t, inv_s2)
+        s = apply_cnot(s, n, a, b)
+        s = apply_diag(s, n, a, w)
+        s = apply_diag(s, n, b, winv)
+        s = apply_cnot(s, n, a, b)
+        return s
+
+    def gidney_and_4t(st, n, a, b, t, w, winv, i_unit, inv_s2):
+        s = apply_h(st, n, t, inv_s2)
+        s = apply_diag(s, n, t, w)
+        s = apply_cnot(s, n, a, t)
+        s = apply_cnot(s, n, b, t)
+        s = apply_cnot(s, n, t, a)
+        s = apply_cnot(s, n, t, b)
+        s = apply_diag(s, n, a, winv)
+        s = apply_diag(s, n, b, winv)
+        s = apply_diag(s, n, t, w)
+        s = apply_cnot(s, n, t, a)
+        s = apply_cnot(s, n, t, b)
+        s = apply_h(s, n, t, inv_s2)
+        s = apply_diag(s, n, t, i_unit)
+        return s
+
+    def gidney_and_td1_4q(st, n, a, b, t, aux, w, winv, i_unit, inv_s2):
+        s = apply_h(st, n, t, inv_s2)
+        s = apply_cnot(s, n, a, aux)
+        s = apply_cnot(s, n, b, aux)
+        s = apply_cnot(s, n, t, aux)
+        s = apply_cnot(s, n, t, a)
+        s = apply_cnot(s, n, t, b)
+        s = apply_diag(s, n, a, winv)
+        s = apply_diag(s, n, b, winv)
+        s = apply_diag(s, n, t, w)
+        s = apply_diag(s, n, aux, w)
+        s = apply_cnot(s, n, t, b)
+        s = apply_cnot(s, n, t, a)
+        s = apply_cnot(s, n, t, aux)
+        s = apply_cnot(s, n, b, aux)
+        s = apply_cnot(s, n, a, aux)
+        s = apply_cnot(s, n, a, t)
+        s = apply_cnot(s, n, b, t)
+        s = apply_h(s, n, t, inv_s2)
+        s = apply_diag(s, n, t, i_unit)
+        return s
+
+    # Build an entangled 4-qubit complex state in Z[omega][1/2] (qubits: a=0, b=1, t=2, spectator/aux=3)
+    # 1. Test 7-T Clifford+T Toffoli on an arbitrary 4-qubit entangled complex superposition
+    psi_4 = [Dyc((3 * k + 1) % 7 - 3, (5 * k + 2) % 5 - 2, (2 * k + 3) % 5 - 2, (k + 1) % 3 - 1, 2) for k in range(16)]
+    out_toff = toffoli_7t(psi_4, 4, 0, 1, 2, D_OMEGA, D_OMEGA_INV, D_INV_SQRT2)
+    for s in range(16):
+        a, b = s & 1, (s >> 1) & 1
+        exp = psi_4[s ^ ((a & b) << 2)]
+        assert out_toff[s] == exp, f"Exact Dyc 7-T Toffoli mismatch at s={s}"
+
+    # Also verify in IEEE-754 complex
+    wc = cmath.exp(1j * math.pi / 4)
+    inv_s2_c = 1.0 / math.sqrt(2.0)
+    psi_4c = [z.to_complex() for z in psi_4]
+    out_toff_c = toffoli_7t(psi_4c, 4, 0, 1, 2, wc, wc.conjugate(), inv_s2_c)
+    max_err_toff = max(abs(out_toff_c[s] - psi_4c[s ^ (((s & 1) & ((s >> 1) & 1)) << 2)]) for s in range(16))
+    assert max_err_toff < 1e-14
+
+    # 2. Test 4-T Gidney Fig. 4 AND + Measurement-based Gidney AND_dg (BOTH m=0 and m=1) on entangled 4-qubit state (t=0)
+    psi_and = [psi_4[s] if ((s >> 2) & 1) == 0 else D_ZERO for s in range(16)]
+    norm_in = D_ZERO
+    for z in psi_and:
+        norm_in = norm_in + z.norm_sq()
+    out_and = gidney_and_4t(psi_and, 4, 0, 1, 2, D_OMEGA, D_OMEGA_INV, D_I, D_INV_SQRT2)
+    for s in range(16):
+        a, b = s & 1, (s >> 1) & 1
+        assert out_and[s] == psi_and[s ^ ((a & b) << 2)], f"Exact Dyc Gidney 4-T AND mismatch at s={s}"
+
+    # 3. Test 4-qubit T-depth-1 parallel Gidney AND (t=0 and aux=0)
+    psi_td1 = [psi_4[s] if (((s >> 2) & 1) == 0 and ((s >> 3) & 1) == 0) else D_ZERO for s in range(16)]
+    out_td1 = gidney_and_td1_4q(psi_td1, 4, 0, 1, 2, 3, D_OMEGA, D_OMEGA_INV, D_I, D_INV_SQRT2)
+    for s in range(16):
+        a, b = s & 1, (s >> 1) & 1
+        assert out_td1[s] == psi_td1[s ^ ((a & b) << 2)], f"Exact Dyc 4-qubit TD=1 Gidney AND mismatch at s={s}"
+
+    # 4. Test Gidney measurement-based AND_dg on out_and for BOTH outcomes m in {0, 1}:
+    #    Check exact Born probability P(m) = (1/2) * ||psi||^2 AND exact phase-free recovery of psi_and!
+    h_and = apply_h(out_and, 4, 2, D_INV_SQRT2)
+    norm_in_c = sum(abs(z.to_complex()) ** 2 for z in psi_and)
+    for m in (0, 1):
+        proj = [h_and[s] if ((s >> 2) & 1) == m else D_ZERO for s in range(16)]
+        prob = D_ZERO
+        for z in proj:
+            prob = prob + z.norm_sq()
+        assert prob == D_HALF * norm_in, f"Exact Born probability != 1/2 for m={m}"
+        prob_c = sum(abs(z.to_complex()) ** 2 for z in proj)
+        assert abs(prob_c / norm_in_c - 0.5) < 1e-15, f"Complex Born prob error for m={m}"
+
+        # Renormalize by sqrt(2), reset X(t)^m, apply CZ(a,b)^m -> must EXACTLY recover psi_and!
+        renorm = [D_SQRT2 * z for z in proj]
+        if m == 1:
+            renorm = apply_cz(apply_x(renorm, 4, 2), 4, 0, 1)
+        assert renorm == psi_and, f"Post-measurement state mismatch for m={m}"
 
 
 def main() -> None:
     aes_sbox = make_fips197_aes_sbox()
-    verify_dillon_and_fides()
-    fnames = verify_sha256sums()
-    assert len(fnames) == 19, f"Expected 19 circuits, found {len(fnames)}"
+    dillon_sbox = make_dillon_2010_sbox()
+    check_algebraic_degrees(aes_sbox, dillon_sbox)
 
-    print(f"=== Verifier 1 (Python 3 stdlib, zero floats): {len(fnames)} circuits ===\n")
-    rows = [verify_one(DATA_DIR / fn, aes_sbox) for fn in fnames]
+    json_fnames = verify_sha256_manifest(DATA_DIR, ".json")
+    qasm_fnames = verify_sha256_manifest(QASM_DIR, ".qasm")
+    assert len(json_fnames) == 19 and len(qasm_fnames) == 19
+
+    print(f"=== Verifier 1 (Pure Python 3 stdlib, JSON + 3-way sync + exact complex gadget tests): {len(json_fnames)} circuits ===\n")
+    rows = [verify_one(DATA_DIR / fn, aes_sbox, dillon_sbox) for fn in json_fnames]
 
     print("--- GIDNEY AND / AND_dg CIRCUITS ---")
     print(f"{'File':<40} {'Map':<3} {'W_and':>5} {'W_CT':>5} {'Anc':>4} {'AND':>4} {'ANDdg':>5} {'T':>4} {'TD':>3} {'CNOT':>5} {'TD*W_CT':>8}")
@@ -412,11 +694,13 @@ def main() -> None:
                 f"{r['toffoli_depth'] * r['width']:>6}"
             )
 
-    verify_lean_sync()
-    print(f"\n[PASS] SHA-256 manifest: 19/19 exact matches.")
-    print(f"[PASS] Dillon (2010) APN (delta=2) & FIDES (CHES 2013) affine equivalence verified.")
+    verify_3way_sync()
+    verify_complex_quantum_gadgets()
+    print(f"\n[PASS] SHA-256 manifests: 19/19 data/*.json & 19/19 qasm/*.qasm exact matches.")
+    print(f"[PASS] From-scratch algebraic FIPS-197 AES (deg=7) & Dillon 2010 Open Butterfly (deg=4, APN delta=2) + FIDES equivalence verified.")
     print(f"[PASS] Functional & resource verification: {len(rows)}/{len(rows)} circuits PASSED.")
-    print(f"[PASS] JSON <-> Lean 4 bit-for-bit gate-list synchronization: 19/19 PASSED.")
+    print(f"[PASS] 3-way bit-for-bit cross-format sync (data/*.json === QuantumAES/Records/*.lean === qasm/*.qasm): 19/19 PASSED.")
+    print(f"[PASS] Exact Z[omega][1/2] & IEEE-754 complex state-vector gadget tests (7-T CCX, 4-T Gidney AND, 4q TD=1 AND, measurement-based AND_dg with P(m)=1/2): PASSED.")
 
 
 if __name__ == "__main__":

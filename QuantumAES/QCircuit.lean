@@ -1275,4 +1275,164 @@ def dillonGidneyMetrics (c : QCircuit) (isC2 : Bool) : Nat × Nat × Nat :=
   let st := initSym6 isC2
   gidneyCliffordTMetrics 6 c st.bits st.masks
 
+/-! ### List-Based Depth Equivalence for Algebraic Lower Bounds -/
+
+/-- Step function for parallel Toffoli / Gidney-`AND` depth on a depth map `Nat → Nat`. -/
+def stepDepthFn (dp : Nat → Nat) (g : QGate) : Nat → Nat :=
+  match g with
+  | .x _ => dp
+  | .cnot a b =>
+    let d := Nat.max (dp a) (dp b)
+    fun q => if q == a || q == b then d else dp q
+  | .toffoli a b t | .gidneyAnd a b t =>
+    let d := Nat.max (dp a) (Nat.max (dp b) (dp t)) + 1
+    fun q => if q == a || q == b || q == t then d else dp q
+  | .gidneyAndDg a b t =>
+    let d := Nat.max (dp a) (Nat.max (dp b) (dp t))
+    fun q => if q == a || q == b || q == t then d else dp q
+
+/-- Execute `stepDepthFn` across a flat gate list. -/
+def evalDepthList : List QGate → (Nat → Nat) → (Nat → Nat)
+  | [], dp => dp
+  | g :: gs, dp => evalDepthList gs (stepDepthFn dp g)
+
+private theorem evalDepthList_append (l1 l2 : List QGate) (dp : Nat → Nat) :
+    evalDepthList (l1 ++ l2) dp = evalDepthList l2 (evalDepthList l1 dp) := by
+  induction l1 generalizing dp with
+  | nil => rfl
+  | cons g gs ih => exact ih (stepDepthFn dp g)
+
+private theorem strictNat_eq (n : Nat) (k : Nat → α) : strictNat n k = k n := by
+  cases n <;> rfl
+
+private theorem btreeMax_ge (d : Nat) (t : BTree Nat) (hb : t.balanced d) (q : Nat) (hq : q < 2 ^ d) :
+    t.get q ≤ btreeMax d t := by
+  induction d generalizing t q with
+  | zero =>
+    cases t with
+    | leaf v => simp [BTree.get, btreeMax]
+    | node _ _ => exact False.elim hb
+  | succ k ih =>
+    cases t with
+    | leaf _ => exact False.elim hb
+    | node l r =>
+      rw [Nat.pow_succ] at hq
+      simp only [BTree.get, btreeMax]
+      split
+      · exact Nat.le_trans (ih l hb.1 (q / 2) (by omega)) (Nat.le_max_left _ _)
+      · exact Nat.le_trans (ih r hb.2 (q / 2) (by omega)) (Nat.le_max_right _ _)
+
+/-- Every wire's depth computed by `evalDepthList` on a well-formed circuit (`W ≤ 128`)
+    is bounded above by `c.toffoliDepth`. -/
+theorem evalDepthList_le_toffoliDepth (c : QCircuit) (hW : c.width ≤ 128) (hwf : c.wf = true) :
+    ∀ q, q < c.width → evalDepthList c.prog.toList (fun _ => 0) q ≤ c.toffoliDepth := by
+  let stepT : BTree Nat → QGate → BTree Nat := fun dp g =>
+    match g with
+    | .x _ => dp
+    | .cnot a b =>
+      strictNat (Nat.max (dp.get a) (dp.get b)) fun d =>
+        (dp.set a d).set b d
+    | .toffoli a b t | .gidneyAnd a b t =>
+      strictNat (Nat.max (dp.get a) (Nat.max (dp.get b) (dp.get t)) + 1) fun d =>
+        ((dp.set a d).set b d).set t d
+    | .gidneyAndDg a b t =>
+      strictNat (Nat.max (dp.get a) (Nat.max (dp.get b) (dp.get t))) fun d =>
+        ((dp.set a d).set b d).set t d
+  have hstep_bal : ∀ (t : BTree Nat) (g : QGate), t.balanced 7 → (stepT t g).balanced 7 := by
+    intro t g hb
+    cases g <;> simp only [stepT, strictNat_eq]
+    · exact hb
+    · exact BTree.set_balanced (BTree.set_balanced hb _ _) _ _
+    · exact BTree.set_balanced (BTree.set_balanced (BTree.set_balanced hb _ _) _ _) _ _
+    · exact BTree.set_balanced (BTree.set_balanced (BTree.set_balanced hb _ _) _ _) _ _
+    · exact BTree.set_balanced (BTree.set_balanced (BTree.set_balanced hb _ _) _ _) _ _
+  have hstep_eq : ∀ (t : BTree Nat) (dp : Nat → Nat) (g : QGate),
+      t.balanced 7 → g.wf c.width = true → (∀ q, q < c.width → t.get q = dp q) →
+      ∀ q, q < c.width → (stepT t g).get q = stepDepthFn dp g q := by
+    intro t dp g hb hg heq q hq
+    cases g with
+    | x _ => exact heq q hq
+    | cnot a b =>
+      simp only [QGate.wf, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at hg
+      rcases hg with ⟨⟨ha, hb'⟩, _⟩
+      simp only [stepT, strictNat_eq, stepDepthFn, heq a ha, heq b hb']
+      by_cases hqb : q = b
+      · subst hqb; simp [BTree.get_set_eq (BTree.set_balanced hb _ _)]
+      · rw [BTree.get_set_ne (BTree.set_balanced hb _ _) q b (by omega) (by omega) hqb]
+        by_cases hqa : q = a
+        · subst hqa; simp [BTree.get_set_eq hb]
+        · rw [BTree.get_set_ne hb q a (by omega) (by omega) hqa, heq q hq]
+          simp [hqa, hqb]
+    | toffoli a b u =>
+      simp only [QGate.wf, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at hg
+      rcases hg with ⟨⟨⟨⟨⟨ha, hb'⟩, hu⟩, _⟩, _⟩, _⟩
+      simp only [stepT, strictNat_eq, stepDepthFn, heq a ha, heq b hb', heq u hu]
+      by_cases hqu : q = u
+      · subst hqu; simp [BTree.get_set_eq (BTree.set_balanced (BTree.set_balanced hb _ _) _ _)]
+      · rw [BTree.get_set_ne (BTree.set_balanced (BTree.set_balanced hb _ _) _ _) q u (by omega) (by omega) hqu]
+        by_cases hqb : q = b
+        · subst hqb; simp [BTree.get_set_eq (BTree.set_balanced hb _ _)]
+        · rw [BTree.get_set_ne (BTree.set_balanced hb _ _) q b (by omega) (by omega) hqb]
+          by_cases hqa : q = a
+          · subst hqa; simp [BTree.get_set_eq hb]
+          · rw [BTree.get_set_ne hb q a (by omega) (by omega) hqa, heq q hq]
+            simp [hqa, hqb, hqu]
+    | gidneyAnd a b u =>
+      simp only [QGate.wf, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at hg
+      rcases hg with ⟨⟨⟨⟨⟨ha, hb'⟩, hu⟩, _⟩, _⟩, _⟩
+      simp only [stepT, strictNat_eq, stepDepthFn, heq a ha, heq b hb', heq u hu]
+      by_cases hqu : q = u
+      · subst hqu; simp [BTree.get_set_eq (BTree.set_balanced (BTree.set_balanced hb _ _) _ _)]
+      · rw [BTree.get_set_ne (BTree.set_balanced (BTree.set_balanced hb _ _) _ _) q u (by omega) (by omega) hqu]
+        by_cases hqb : q = b
+        · subst hqb; simp [BTree.get_set_eq (BTree.set_balanced hb _ _)]
+        · rw [BTree.get_set_ne (BTree.set_balanced hb _ _) q b (by omega) (by omega) hqb]
+          by_cases hqa : q = a
+          · subst hqa; simp [BTree.get_set_eq hb]
+          · rw [BTree.get_set_ne hb q a (by omega) (by omega) hqa, heq q hq]
+            simp [hqa, hqb, hqu]
+    | gidneyAndDg a b u =>
+      simp only [QGate.wf, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at hg
+      rcases hg with ⟨⟨⟨⟨⟨ha, hb'⟩, hu⟩, _⟩, _⟩, _⟩
+      simp only [stepT, strictNat_eq, stepDepthFn, heq a ha, heq b hb', heq u hu]
+      by_cases hqu : q = u
+      · subst hqu; simp [BTree.get_set_eq (BTree.set_balanced (BTree.set_balanced hb _ _) _ _)]
+      · rw [BTree.get_set_ne (BTree.set_balanced (BTree.set_balanced hb _ _) _ _) q u (by omega) (by omega) hqu]
+        by_cases hqb : q = b
+        · subst hqb; simp [BTree.get_set_eq (BTree.set_balanced hb _ _)]
+        · rw [BTree.get_set_ne (BTree.set_balanced hb _ _) q b (by omega) (by omega) hqb]
+          by_cases hqa : q = a
+          · subst hqa; simp [BTree.get_set_eq hb]
+          · rw [BTree.get_set_ne hb q a (by omega) (by omega) hqa, heq q hq]
+            simp [hqa, hqb, hqu]
+  have hprog : ∀ (p : QProg) (t : BTree Nat) (dp : Nat → Nat),
+      t.balanced 7 → p.all (QGate.wf c.width) = true →
+      (∀ q, q < c.width → t.get q = dp q) →
+      (p.foldBTree stepT t).balanced 7 ∧
+      ∀ q, q < c.width → (p.foldBTree stepT t).get q = evalDepthList p.toList dp q := by
+    intro p
+    induction p with
+    | empty =>
+      intro t dp hb _ heq; exact ⟨hb, heq⟩
+    | gate g =>
+      intro t dp hb hg heq
+      exact ⟨hstep_bal t g hb, hstep_eq t dp g hb hg heq⟩
+    | seq a b iha ihb =>
+      intro t dp hb hab heq
+      simp only [QProg.all, Bool.and_eq_true] at hab
+      have ⟨hba, heqa⟩ := iha t dp hb hab.1 heq
+      have ⟨hbb, heqb⟩ := ihb (a.foldBTree stepT t) (evalDepthList a.toList dp) hba hab.2 heqa
+      have hfold : (QProg.seq a b).foldBTree stepT t = b.foldBTree stepT (a.foldBTree stepT t) := by
+        simp only [QProg.foldBTree]
+        cases a.foldBTree stepT t <;> rfl
+      rw [hfold, QProg.toList, evalDepthList_append]
+      exact ⟨hbb, heqb⟩
+  have hinit_bal : (BTree.build 7 (fun _ => 0)).balanced 7 := BTree.build_balanced 7 _
+  have hinit_eq : ∀ q, q < c.width → (BTree.build 7 (fun _ => 0)).get q = 0 :=
+    fun q hq => BTree.get_build 7 _ q (by omega)
+  have ⟨hfin_bal, hfin_eq⟩ := hprog c.prog (BTree.build 7 (fun _ => 0)) (fun _ => 0) hinit_bal hwf hinit_eq
+  intro q hq
+  rw [← hfin_eq q hq]
+  exact btreeMax_ge 7 _ hfin_bal q (by omega)
+
 end QuantumAES
