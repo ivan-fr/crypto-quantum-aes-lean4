@@ -55,17 +55,21 @@ jobs:
         run: |
           lake env lean QuantumAES/Audit.lean | tee /tmp/axioms.txt
           python3 - <<'PYEOF'
-          import re, sys
+          import pathlib, re, sys
           allowed = {"propext", "Classical.choice", "Quot.sound"}
-          lines = [l.strip() for l in open("/tmp/axioms.txt") if "depends on axioms:" in l]
-          assert len(lines) == 45, f"Expected 45 audited theorems, got {len(lines)}"
-          for l in lines:
-              m = re.search(r"\[(.*?)\]", l)
-              axs = {a.strip() for a in m.group(1).split(",") if a.strip()}
+          out = pathlib.Path("/tmp/axioms.txt").read_text(encoding="utf-8")
+          entries = re.findall(
+              r"'([^']+)'\s+(?:depends on axioms:\s*\[([^\]]*)\]|does not depend on any axioms)",
+              out,
+              flags=re.S,
+          )
+          assert len(entries) == 45, f"Expected 45 audited theorems, got {len(entries)}"
+          for name, raw in entries:
+              axs = {a.strip() for a in raw.split(",") if a.strip()}
               if not axs.issubset(allowed):
-                  print(f"ERROR: Non-standard axiom in: {l}")
+                  print(f"ERROR: Non-standard axiom in {name}: {axs - allowed}")
                   sys.exit(1)
-          print("[PASS] All 45 audited theorems depend strictly on standard Lean 4.37.0 axioms.")
+          print(f"[PASS] All {len(entries)} audited theorems depend strictly on standard Lean 4.37.0 axioms.")
           PYEOF
       - name: Nested-comment-aware forbidden-token scan
         run: |
