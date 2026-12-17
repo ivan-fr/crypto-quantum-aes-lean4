@@ -21,7 +21,7 @@ import QuantumAES.Records.Dillon2010GidneyTD3C1
 import QuantumAES.Records.Dillon2010GidneyTD3C2
 
 /-!
-# Master Index of All 19 Formally Verified Quantum S-Box Circuits (v1.1.0)
+# Master Index of All 19 Formally Verified Quantum S-Box Circuits (v1.2.0)
 
 Aggregates:
 1. All 17 FIPS-197 AES S-box reversible quantum circuits (Gidney `AND`/`AND_dg`
@@ -30,9 +30,12 @@ Aggregates:
 2. Full complex-amplitude, relative-phase, and measurement-based quantum superposition
    lifting theorems over $\mathbb{Z}[\omega][1/2]$ (`QuantumSemantics.lean`) instantiated
    for ALL 19 circuits (`*_quantum_superposition_exact`).
-3. Formal algebraic-degree (`deg = 7` for AES, `deg = 4` for Dillon) and model-specific
-   multiplicative/`AND`-depth lower bounds (`LowerBounds.lean`), proving `aesGidneyTD3C1`
-   and `aesGidneyTD3C2` match the exact `{X, CNOT, Toffoli, AND, AND_dg}` lower bound `TD ≥ 3`.
+3. Formal algebraic-degree (`deg = 7` for AES, `deg = 4` for Dillon) and **width-unbounded**
+   model-specific multiplicative/`AND`-depth lower bounds (`LowerBounds.lean`:
+   `aes_listToffoliDepth_ge_3` for ALL `W ≥ 16` and `dillon2010_listToffoliDepth_ge_2` for
+   ALL `W ≥ 12`, zero upper width cap!), plus their `BTree`-specialized `c.toffoliDepth`
+   corollaries (`W ≤ 128`), proving `aesGidneyTD3C1` and `aesGidneyTD3C2` match the exact
+   `{X, CNOT, Toffoli, AND, AND_dg}` lower bound `TD ≥ 3` over arbitrary width `W : Nat`.
 -/
 
 namespace QuantumAES
@@ -250,21 +253,48 @@ theorem dillon2010GidneyTD3C2_quantum_superposition_exact (ms : List Bool) (ψ :
     allMeasurementsBornHalf 27 dillon2010GidneyTD3C2.prog.toList ms ψ :=
   liftDillonC2_quantum dillon2010GidneyTD3C2 dillon2010GidneyTD3C2_wf dillon2010GidneyTD3C2_correct ms ψ hsupp
 
-/-! ### Formal Model-Specific Depth-Optimality Tightness Theorem -/
+/-! ### Formal Width-Unbounded Model-Specific Depth-Optimality Tightness Theorem -/
 
-/-- Certifies that our `aesGidneyTD3C1` and `aesGidneyTD3C2` circuits achieve the exact
-    minimum possible `toffoliDepth` (`= 3`) inside the `{X, CNOT, Toffoli, AND, AND_dg}`
-    multiplicative-depth model (`3 ≤ c.toffoliDepth` proved via `aes_alg_degree_eq_7`). -/
+/-- Re-exported width-unbounded AES and Dillon (2010) lower bounds (arbitrary `W : Nat`,
+    zero upper width cap) together with tightness of `aesGidneyTD3C1` and `aesGidneyTD3C2`
+    (`listToffoliDepth = toffoliDepth = 3`) inside `{X, CNOT, Toffoli, AND, AND_dg}`. -/
 theorem aes_gidney_td3_matches_model_lower_bound :
-    (∀ c : QCircuit, 16 ≤ c.width → c.width ≤ 128 → c.wf = true →
+    (∀ (W : Nat) (gs : List QGate), 16 ≤ W → (∀ g ∈ gs, g.wf W = true) →
       (∀ x : BitVec 8,
-        gidneyValidScalar c.width c.prog.toList (packState8 c.width x 0#8) ∧
-        evalGatesState c.width c.prog.toList (packState8 c.width x 0#8) = packState8 c.width x (aesSbox x)) →
-      3 ≤ c.toffoliDepth) ∧
+        gidneyValidScalar W gs (packState8 W x 0#8) ∧
+        evalGatesState W gs (packState8 W x 0#8) = packState8 W x (aesSbox x)) →
+      3 ≤ listToffoliDepth W gs) ∧
+    (∀ (W : Nat) (gs : List QGate), 12 ≤ W → (∀ g ∈ gs, g.wf W = true) →
+      (∀ x : BitVec 6,
+        gidneyValidScalar W gs (packState6 W x 0#6) ∧
+        evalGatesState W gs (packState6 W x 0#6) = packState6 W x (dillon2010Sbox x)) →
+      2 ≤ listToffoliDepth W gs) ∧
+    listToffoliDepth 68 aesGidneyTD3C1.prog.toList = 3 ∧
+    listToffoliDepth 76 aesGidneyTD3C2.prog.toList = 3 ∧
     aesGidneyTD3C1.toffoliDepth = 3 ∧
-    aesGidneyTD3C2.toffoliDepth = 3 :=
-  ⟨fun c hlo hhi hwf hcorr => aes_toffoliDepth_ge_3 c hlo hhi hwf hcorr,
-   aesGidneyTD3C1_metrics.2.2.2.2.2.2.2.1,
-   aesGidneyTD3C2_metrics.2.2.2.2.2.2.2.1⟩
+    aesGidneyTD3C2.toffoliDepth = 3 := by
+  have htd1 : aesGidneyTD3C1.toffoliDepth = 3 := aesGidneyTD3C1_metrics.2.2.2.2.2.2.2.1
+  have htd2 : aesGidneyTD3C2.toffoliDepth = 3 := aesGidneyTD3C2_metrics.2.2.2.2.2.2.2.1
+  have hlo1 : 3 ≤ listToffoliDepth 68 aesGidneyTD3C1.prog.toList :=
+    aes_listToffoliDepth_ge_3 68 aesGidneyTD3C1.prog.toList (by omega)
+      (QProg.all_toList_lb (QGate.wf 68) aesGidneyTD3C1.prog aesGidneyTD3C1_wf)
+      aesGidneyTD3C1_correct
+  have hhi1 : listToffoliDepth 68 aesGidneyTD3C1.prog.toList ≤ aesGidneyTD3C1.toffoliDepth :=
+    listToffoliDepth_le_toffoliDepth aesGidneyTD3C1 (by decide) aesGidneyTD3C1_wf
+  have hcorr2 : ∀ x : BitVec 8,
+      gidneyValidScalar 76 aesGidneyTD3C2.prog.toList (packState8 76 x 0#8) ∧
+      evalGatesState 76 aesGidneyTD3C2.prog.toList (packState8 76 x 0#8) =
+        packState8 76 x (aesSbox x) := by
+    intro x
+    have h := aesGidneyTD3C2_correct x 0#8
+    simpa [BitVec.zero_xor] using h
+  have hlo2 : 3 ≤ listToffoliDepth 76 aesGidneyTD3C2.prog.toList :=
+    aes_listToffoliDepth_ge_3 76 aesGidneyTD3C2.prog.toList (by omega)
+      (QProg.all_toList_lb (QGate.wf 76) aesGidneyTD3C2.prog aesGidneyTD3C2_wf)
+      hcorr2
+  have hhi2 : listToffoliDepth 76 aesGidneyTD3C2.prog.toList ≤ aesGidneyTD3C2.toffoliDepth :=
+    listToffoliDepth_le_toffoliDepth aesGidneyTD3C2 (by decide) aesGidneyTD3C2_wf
+  exact ⟨aes_listToffoliDepth_ge_3, dillon2010_listToffoliDepth_ge_2,
+         by omega, by omega, htd1, htd2⟩
 
 end QuantumAES

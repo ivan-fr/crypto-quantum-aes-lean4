@@ -1,4 +1,4 @@
-name: Verify Quantum AES & Dillon APN S-Box Circuits (v1.1.0)
+name: Verify Quantum AES & Dillon APN S-Box Circuits (v1.2.0)
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
         run: python3 python/verify_quantum_aes.py
 
   c99:
-    name: Verifier 2 (Strict C99 ← qasm/*.qasm, zero JSON, -Wall -Wextra -Werror)
+    name: Verifier 2 (Strict C99 ← executable qasm/*.qasm + Z[omega][1/2], -Wall -Wextra -Werror)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +40,7 @@ jobs:
         run: julia --startup-file=no julia/verify_quantum_aes.jl
 
   lean:
-    name: Pure-Kernel Lean 4.37.0 Proof & 81-Theorem Axiom Audit
+    name: Pure-Kernel Lean 4.37.0 Proof & 83-Theorem Axiom Audit
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +51,7 @@ jobs:
           "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
       - name: Build pure-kernel Lean 4.37.0 proof library
         run: lake build
-      - name: Verify #print axioms (81 audited theorems, strictly standard Lean axioms)
+      - name: Verify #print axioms (83 audited theorems, strictly standard Lean axioms)
         run: |
           lake env lean QuantumAES/Audit.lean | tee /tmp/axioms.txt
           python3 - <<'PYEOF'
@@ -63,13 +63,13 @@ jobs:
               out,
               flags=re.S,
           )
-          assert len(entries) == 81, f"Expected 81 audited theorems, got {len(entries)}"
+          assert len(entries) == 83, f"Expected 83 audited theorems, got {len(entries)}"
           for name, raw in entries:
               axs = {a.strip() for a in raw.split(",") if a.strip()}
               if not axs.issubset(allowed):
                   print(f"ERROR: Non-standard axiom in {name}: {axs - allowed}")
                   sys.exit(1)
-          print(f"[PASS] All {len(entries)}/81 audited theorems depend strictly on standard Lean 4.37.0 axioms.")
+          print(f"[PASS] All {len(entries)}/83 audited theorems depend strictly on standard Lean 4.37.0 axioms.")
           PYEOF
       - name: Nested-comment-aware forbidden-token scan
         run: |

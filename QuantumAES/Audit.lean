@@ -1,6 +1,6 @@
 import QuantumAES.Main
 
-/-! # Strict Pure-Kernel Axiom Audit (`#print axioms` on all 81 master, semantic, lower-bound & record theorems) -/
+/-! # Strict Pure-Kernel Axiom Audit (`#print axioms` on all 83 master, semantic, lower-bound & record theorems) -/
 
 -- Algebraic standards & computational-basis master theorems (7)
 #print axioms QuantumAES.aesMul_inv
@@ -23,11 +23,13 @@ import QuantumAES.Main
 #print axioms QuantumAES.liftDillonC1_quantum
 #print axioms QuantumAES.liftDillonC2_quantum
 
--- Formal algebraic degree & multiplicative/AND-depth lower bound theorems (7)
+-- Formal algebraic degree & multiplicative/AND-depth lower bound theorems (9: unbounded-width + BTree-specialized)
 #print axioms QuantumAES.mobius_inversion
 #print axioms QuantumAES.hasDegAtMost_and
 #print axioms QuantumAES.aes_alg_degree_eq_7
 #print axioms QuantumAES.dillon2010_alg_degree_eq_4
+#print axioms QuantumAES.aes_listToffoliDepth_ge_3
+#print axioms QuantumAES.dillon2010_listToffoliDepth_ge_2
 #print axioms QuantumAES.aes_toffoliDepth_ge_3
 #print axioms QuantumAES.dillon2010_toffoliDepth_ge_2
 #print axioms QuantumAES.aes_gidney_td3_matches_model_lower_bound

@@ -17,16 +17,20 @@ zero `native_decide`, strictly standard axioms):
    - `dillon2010_alg_degree_eq_4`: Coordinate $0$ (and coordinates $0,1,3,5$) of the
      Dillon (2010) 6-bit APN permutation `dillon2010Sbox` has algebraic degree **exactly $4$**
      (and all 6 coordinates have degree $\le 4$).
-3. Formal `QCircuit` multiplicative / Toffoli / Gidney-`AND` depth lower bounds directly
-   on `evalGatesState` and `QCircuit.toffoliDepth`:
-   - `circuit_wire_deg_le_two_pow_depth`: Any well-formed circuit `c : QCircuit` (`W ≤ 128`)
-     over `{X, CNOT, Toffoli, AND, AND_dg}` satisfying `gidneyValidScalar` computes on every
-     wire `q < W` a Boolean function of algebraic degree $\le 2^{\mathrm{toffoliDepth}(c)}$.
-   - **`aes_toffoliDepth_ge_3`**: Any well-formed `QCircuit` computing `aesSbox` (`C1` or `C2`)
-     under `gidneyValidScalar` MUST satisfy **`3 ≤ c.toffoliDepth`** (since $2^2 = 4 < 7$).
-   - **`dillon2010_toffoliDepth_ge_2`**: Any well-formed `QCircuit` computing `dillon2010Sbox`
-     (`C1` or `C2`) under `gidneyValidScalar` MUST satisfy **`2 ≤ c.toffoliDepth`**
-     (since $2^1 = 2 < 4$).
+3. Formal **width-unbounded** `QCircuit` multiplicative / Toffoli / Gidney-`AND` depth lower bounds
+   directly on `evalGatesState`, `listToffoliDepth` (arbitrary `W : Nat`, NO upper width limit!),
+   and `QCircuit.toffoliDepth` (fast depth-7 `BTree` specialization for `W ≤ 128`):
+   - `evalGatesState_deg_le_two_pow_depth`: Any well-formed gate list `gs` over arbitrary width
+     `W : Nat` and `{X, CNOT, Toffoli, AND, AND_dg}` satisfying `gidneyValidScalar` computes on
+     every wire `q < W` a Boolean function of algebraic degree $\le 2^{\mathrm{evalDepthList}(gs, 0, q)}$.
+   - **`aes_listToffoliDepth_ge_3`**: For ANY `W ≥ 16` (arbitrary unlimited ancillas!) and ANY
+     well-formed gate list `gs` computing `aesSbox` (`C1` or `C2`) under `gidneyValidScalar`,
+     **`3 ≤ listToffoliDepth W gs`** (since $2^2 = 4 < 7$).
+   - **`dillon2010_listToffoliDepth_ge_2`**: For ANY `W ≥ 12` (arbitrary unlimited ancillas!)
+     and ANY well-formed gate list `gs` computing `dillon2010Sbox` (`C1` or `C2`) under
+     `gidneyValidScalar`, **`2 ≤ listToffoliDepth W gs`** (since $2^1 = 2 < 4$).
+   - **`aes_toffoliDepth_ge_3`** & **`dillon2010_toffoliDepth_ge_2`**: Immediate corollaries for
+     the fast `BTree`-backed `c.toffoliDepth` metric when `c.width ≤ 128`.
 
 Scope note: These lower bounds are proved within the exact `{X, CNOT, Toffoli, AND, AND_dg}`
 multiplicative-depth / Gidney-`AND`-depth model formalized in `QCircuit.lean`. Global
@@ -805,7 +809,7 @@ theorem dillon2010_alg_degree_eq_4 :
 
 /-! ### Part 5: Formal `QCircuit` Multiplicative / `AND`-Depth Lower Bounds -/
 
-private theorem QProg.all_toList_lb (f : QGate → Bool) (p : QProg) :
+theorem QProg.all_toList_lb (f : QGate → Bool) (p : QProg) :
     p.all f = true → ∀ g ∈ p.toList, f g = true := by
   induction p with
   | empty => intro _ g hg; cases hg
@@ -1024,27 +1028,76 @@ theorem evalGatesState_deg_le_two_pow_depth (W n : Nat) (gs : List QGate)
             simp only [hne, Bool.false_eq_true, ↓reduceIte]
             exact hinv q hq
 
-/-- **Formal AES Multiplicative / Toffoli / Gidney-`AND` Depth Lower Bound**:
-    ANY well-formed reversible circuit `c : QCircuit` (`16 ≤ c.width ≤ 128`) over
-    `{X, CNOT, Toffoli, AND, AND_dg}` satisfying `gidneyValidScalar` and computing `aesSbox`
-    on output wires `8..15` (from `packState8 c.width x 0#8`, hence covering BOTH `C1` and `C2`!)
-    MUST have **`3 ≤ c.toffoliDepth`** (matching our certified `aesGidneyTD3C1` / `aesGidneyTD3C2`). -/
-theorem aes_toffoliDepth_ge_3 (c : QCircuit)
-    (hWlo : 16 ≤ c.width) (hWhi : c.width ≤ 128) (hwf : c.wf = true)
-    (hcorr : ∀ x : BitVec 8,
-      gidneyValidScalar c.width c.prog.toList (packState8 c.width x 0#8) ∧
-      evalGatesState c.width c.prog.toList (packState8 c.width x 0#8) =
-        packState8 c.width x (aesSbox x)) :
-    3 ≤ c.toffoliDepth := by
-  have hwfL : ∀ g ∈ c.prog.toList, g.wf c.width = true :=
-    QProg.all_toList_lb (QGate.wf c.width) c.prog hwf
-  have hinit_deg : ∀ q, q < c.width →
-      hasDegAtMost 8 (fun x => (packState8 c.width x 0#8).getLsbD q) (2 ^ 0) := by
+/-- Canonical width-unbounded multiplicative / Toffoli / Gidney-`AND` depth over arbitrary `W : Nat`
+    (no `BTree` width cap). -/
+def listToffoliDepth (W : Nat) (gs : List QGate) : Nat :=
+  let dp := evalDepthList gs (fun _ => 0)
+  (List.range W).foldl (fun acc q => Nat.max acc (dp q)) 0
+
+private theorem foldl_max_ge_init (l : List Nat) (f : Nat → Nat) (init : Nat) :
+    init ≤ l.foldl (fun acc q => Nat.max acc (f q)) init := by
+  induction l generalizing init with
+  | nil => exact Nat.le_refl init
+  | cons x xs ih =>
+    exact Nat.le_trans (Nat.le_max_left init (f x)) (ih (Nat.max init (f x)))
+
+private theorem foldl_max_ge_mem (l : List Nat) (f : Nat → Nat) (init : Nat) :
+    ∀ q ∈ l, f q ≤ l.foldl (fun acc x => Nat.max acc (f x)) init := by
+  induction l generalizing init with
+  | nil => intro q hq; cases hq
+  | cons x xs ih =>
     intro q hq
-    have heq : (fun x => (packState8 c.width x 0#8).getLsbD q) =
+    simp only [List.mem_cons] at hq
+    simp only [List.foldl_cons]
+    rcases hq with rfl | hmem
+    · exact Nat.le_trans (Nat.le_max_right init (f q)) (foldl_max_ge_init xs f (Nat.max init (f q)))
+    · exact ih (Nat.max init (f x)) q hmem
+
+private theorem foldl_max_le (l : List Nat) (f : Nat → Nat) (init M : Nat)
+    (hinit : init ≤ M) (hall : ∀ q ∈ l, f q ≤ M) :
+    l.foldl (fun acc x => Nat.max acc (f x)) init ≤ M := by
+  induction l generalizing init with
+  | nil => exact hinit
+  | cons x xs ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    · exact Nat.max_le.mpr ⟨hinit, hall x (List.mem_cons_self ..)⟩
+    · intro q hq; exact hall q (List.mem_cons_of_mem x hq)
+
+/-- Every wire `q < W` has `evalDepthList` bounded above by the width-unbounded `listToffoliDepth W gs`. -/
+theorem evalDepthList_le_listToffoliDepth (W : Nat) (gs : List QGate) :
+    ∀ q, q < W → evalDepthList gs (fun _ => 0) q ≤ listToffoliDepth W gs := by
+  intro q hq
+  exact foldl_max_ge_mem (List.range W) (evalDepthList gs (fun _ => 0)) 0 q (List.mem_range.mpr hq)
+
+/-- Specialization bridge: when `c.width ≤ 128`, the width-unbounded `listToffoliDepth` is bounded
+    above by the fast depth-7 `BTree`-backed `c.toffoliDepth`. -/
+theorem listToffoliDepth_le_toffoliDepth (c : QCircuit) (hWhi : c.width ≤ 128) (hwf : c.wf = true) :
+    listToffoliDepth c.width c.prog.toList ≤ c.toffoliDepth := by
+  unfold listToffoliDepth
+  apply foldl_max_le (List.range c.width) (evalDepthList c.prog.toList (fun _ => 0)) 0 c.toffoliDepth
+  · exact Nat.zero_le _
+  · intro q hq
+    exact evalDepthList_le_toffoliDepth c hWhi hwf q (List.mem_range.mp hq)
+
+/-- **Width-Unbounded Formal AES Multiplicative / Toffoli / Gidney-`AND` Depth Lower Bound**:
+    For ANY width `W ≥ 16` (arbitrary unlimited ancillas, NO upper width bound!) and ANY well-formed
+    gate list `gs : List QGate` over `{X, CNOT, Toffoli, AND, AND_dg}` satisfying `gidneyValidScalar`
+    and computing `aesSbox` on output wires `8..15` (from `packState8 W x 0#8`, hence covering BOTH
+    `C1` and `C2`!), **`3 ≤ listToffoliDepth W gs`** (matching `aesGidneyTD3C1` / `aesGidneyTD3C2`). -/
+theorem aes_listToffoliDepth_ge_3 (W : Nat) (gs : List QGate)
+    (hWlo : 16 ≤ W) (hwf : ∀ g ∈ gs, g.wf W = true)
+    (hcorr : ∀ x : BitVec 8,
+      gidneyValidScalar W gs (packState8 W x 0#8) ∧
+      evalGatesState W gs (packState8 W x 0#8) = packState8 W x (aesSbox x)) :
+    3 ≤ listToffoliDepth W gs := by
+  have hinit_deg : ∀ q, q < W →
+      hasDegAtMost 8 (fun x => (packState8 W x 0#8).getLsbD q) (2 ^ 0) := by
+    intro q hq
+    have heq : (fun x => (packState8 W x 0#8).getLsbD q) =
         if q < 8 then (fun x => x.getLsbD q) else (fun _ => false) := by
       funext x
-      rw [packState8_getLsbD c.width x 0#8 q hq]
+      rw [packState8_getLsbD W x 0#8 q hq]
       by_cases h8 : q < 8
       · simp [h8]
       · by_cases h16 : q < 16 <;> simp [h8, h16]
@@ -1053,51 +1106,48 @@ theorem aes_toffoliDepth_ge_3 (c : QCircuit)
     · exact hasDegAtMost_coord 8 q
     · exact hasDegAtMost_const_false 8 1
   have hwire8 :=
-    evalGatesState_deg_le_two_pow_depth c.width 8 c.prog.toList
-      (fun x => packState8 c.width x 0#8) (fun _ => 0)
-      hwfL (fun x => (hcorr x).1) hinit_deg 8 (by omega)
-  have hle_td : evalDepthList c.prog.toList (fun _ => 0) 8 ≤ c.toffoliDepth :=
-    evalDepthList_le_toffoliDepth c hWhi hwf 8 (by omega)
-  have hdeg_sbox0 : hasDegAtMost 8 (fun x => (aesSbox x).getLsbD 0) (2 ^ c.toffoliDepth) := by
-    have heq : (fun x => (evalGatesState c.width c.prog.toList (packState8 c.width x 0#8)).getLsbD 8) =
+    evalGatesState_deg_le_two_pow_depth W 8 gs
+      (fun x => packState8 W x 0#8) (fun _ => 0)
+      hwf (fun x => (hcorr x).1) hinit_deg 8 (by omega)
+  have hle_td : evalDepthList gs (fun _ => 0) 8 ≤ listToffoliDepth W gs :=
+    evalDepthList_le_listToffoliDepth W gs 8 (by omega)
+  have hdeg_sbox0 : hasDegAtMost 8 (fun x => (aesSbox x).getLsbD 0) (2 ^ listToffoliDepth W gs) := by
+    have heq : (fun x => (evalGatesState W gs (packState8 W x 0#8)).getLsbD 8) =
         fun x => (aesSbox x).getLsbD 0 := by
       funext x
-      rw [(hcorr x).2, packState8_getLsbD c.width x (aesSbox x) 8 (by omega)]
+      rw [(hcorr x).2, packState8_getLsbD W x (aesSbox x) 8 (by omega)]
       simp
     rw [← heq]
     exact hasDegAtMost_mono 8 _ (Nat.pow_le_pow_right (by omega) hle_td) hwire8
   rcases (aes_alg_degree_eq_7 0 (by omega)).2 with ⟨u, hpop, htrue⟩
-  by_cases hge : 3 ≤ c.toffoliDepth
+  by_cases hge : 3 ≤ listToffoliDepth W gs
   · exact hge
   · exfalso
-    have htd_le2 : c.toffoliDepth ≤ 2 := by omega
-    have hpow_le4 : 2 ^ c.toffoliDepth ≤ 4 :=
+    have htd_le2 : listToffoliDepth W gs ≤ 2 := by omega
+    have hpow_le4 : 2 ^ listToffoliDepth W gs ≤ 4 :=
       Nat.le_trans (Nat.pow_le_pow_right (by omega) htd_le2) (by decide)
     have hfalse := hdeg_sbox0 u (by omega)
     rw [htrue] at hfalse
     cases hfalse
 
-/-- **Formal Dillon (2010) Multiplicative / Toffoli / Gidney-`AND` Depth Lower Bound**:
-    ANY well-formed reversible circuit `c : QCircuit` (`12 ≤ c.width ≤ 128`) over
-    `{X, CNOT, Toffoli, AND, AND_dg}` satisfying `gidneyValidScalar` and computing `dillon2010Sbox`
-    on output wires `6..11` (from `packState6 c.width x 0#6`, hence covering BOTH `C1` and `C2`!)
-    MUST have **`2 ≤ c.toffoliDepth`** (since $2^1 = 2 < 4 = \deg(S_{\mathrm{Dillon}})$). -/
-theorem dillon2010_toffoliDepth_ge_2 (c : QCircuit)
-    (hWlo : 12 ≤ c.width) (hWhi : c.width ≤ 128) (hwf : c.wf = true)
+/-- **Width-Unbounded Formal Dillon (2010) Multiplicative / Toffoli / Gidney-`AND` Depth Lower Bound**:
+    For ANY width `W ≥ 12` (arbitrary unlimited ancillas, NO upper width bound!) and ANY well-formed
+    gate list `gs : List QGate` over `{X, CNOT, Toffoli, AND, AND_dg}` satisfying `gidneyValidScalar`
+    and computing `dillon2010Sbox` on output wires `6..11` (from `packState6 W x 0#6`, hence covering
+    BOTH `C1` and `C2`!), **`2 ≤ listToffoliDepth W gs`** (since $2^1 = 2 < 4 = \deg(S_{\mathrm{Dillon}})$). -/
+theorem dillon2010_listToffoliDepth_ge_2 (W : Nat) (gs : List QGate)
+    (hWlo : 12 ≤ W) (hwf : ∀ g ∈ gs, g.wf W = true)
     (hcorr : ∀ x : BitVec 6,
-      gidneyValidScalar c.width c.prog.toList (packState6 c.width x 0#6) ∧
-      evalGatesState c.width c.prog.toList (packState6 c.width x 0#6) =
-        packState6 c.width x (dillon2010Sbox x)) :
-    2 ≤ c.toffoliDepth := by
-  have hwfL : ∀ g ∈ c.prog.toList, g.wf c.width = true :=
-    QProg.all_toList_lb (QGate.wf c.width) c.prog hwf
-  have hinit_deg : ∀ q, q < c.width →
-      hasDegAtMost 6 (fun x => (packState6 c.width x 0#6).getLsbD q) (2 ^ 0) := by
+      gidneyValidScalar W gs (packState6 W x 0#6) ∧
+      evalGatesState W gs (packState6 W x 0#6) = packState6 W x (dillon2010Sbox x)) :
+    2 ≤ listToffoliDepth W gs := by
+  have hinit_deg : ∀ q, q < W →
+      hasDegAtMost 6 (fun x => (packState6 W x 0#6).getLsbD q) (2 ^ 0) := by
     intro q hq
-    have heq : (fun x => (packState6 c.width x 0#6).getLsbD q) =
+    have heq : (fun x => (packState6 W x 0#6).getLsbD q) =
         if q < 6 then (fun x => x.getLsbD q) else (fun _ => false) := by
       funext x
-      rw [packState6_getLsbD c.width x 0#6 q hq]
+      rw [packState6_getLsbD W x 0#6 q hq]
       by_cases h6 : q < 6
       · simp [h6]
       · by_cases h12 : q < 12 <;> simp [h6, h12]
@@ -1106,28 +1156,59 @@ theorem dillon2010_toffoliDepth_ge_2 (c : QCircuit)
     · exact hasDegAtMost_coord 6 q
     · exact hasDegAtMost_const_false 6 1
   have hwire6 :=
-    evalGatesState_deg_le_two_pow_depth c.width 6 c.prog.toList
-      (fun x => packState6 c.width x 0#6) (fun _ => 0)
-      hwfL (fun x => (hcorr x).1) hinit_deg 6 (by omega)
-  have hle_td : evalDepthList c.prog.toList (fun _ => 0) 6 ≤ c.toffoliDepth :=
-    evalDepthList_le_toffoliDepth c hWhi hwf 6 (by omega)
-  have hdeg_d0 : hasDegAtMost 6 (fun x => (dillon2010Sbox x).getLsbD 0) (2 ^ c.toffoliDepth) := by
-    have heq : (fun x => (evalGatesState c.width c.prog.toList (packState6 c.width x 0#6)).getLsbD 6) =
+    evalGatesState_deg_le_two_pow_depth W 6 gs
+      (fun x => packState6 W x 0#6) (fun _ => 0)
+      hwf (fun x => (hcorr x).1) hinit_deg 6 (by omega)
+  have hle_td : evalDepthList gs (fun _ => 0) 6 ≤ listToffoliDepth W gs :=
+    evalDepthList_le_listToffoliDepth W gs 6 (by omega)
+  have hdeg_d0 : hasDegAtMost 6 (fun x => (dillon2010Sbox x).getLsbD 0) (2 ^ listToffoliDepth W gs) := by
+    have heq : (fun x => (evalGatesState W gs (packState6 W x 0#6)).getLsbD 6) =
         fun x => (dillon2010Sbox x).getLsbD 0 := by
       funext x
-      rw [(hcorr x).2, packState6_getLsbD c.width x (dillon2010Sbox x) 6 (by omega)]
+      rw [(hcorr x).2, packState6_getLsbD W x (dillon2010Sbox x) 6 (by omega)]
       simp
     rw [← heq]
     exact hasDegAtMost_mono 6 _ (Nat.pow_le_pow_right (by omega) hle_td) hwire6
   rcases dillon2010_alg_degree_eq_4.2.2 with ⟨u, hpop, htrue⟩
-  by_cases hge : 2 ≤ c.toffoliDepth
+  by_cases hge : 2 ≤ listToffoliDepth W gs
   · exact hge
   · exfalso
-    have htd_le1 : c.toffoliDepth ≤ 1 := by omega
-    have hpow_le2 : 2 ^ c.toffoliDepth ≤ 2 :=
+    have htd_le1 : listToffoliDepth W gs ≤ 1 := by omega
+    have hpow_le2 : 2 ^ listToffoliDepth W gs ≤ 2 :=
       Nat.le_trans (Nat.pow_le_pow_right (by omega) htd_le1) (by decide)
     have hfalse := hdeg_d0 u (by omega)
     rw [htrue] at hfalse
     cases hfalse
+
+/-- **Fast `BTree`-Specialized AES Depth Lower Bound (`W ≤ 128`)**:
+    Immediate corollary of the width-unbounded `aes_listToffoliDepth_ge_3` via
+    `listToffoliDepth_le_toffoliDepth` (since `c.toffoliDepth` uses a depth-7 `BTree` for fast
+    kernel evaluation on concrete circuits with `c.width ≤ 128`). -/
+theorem aes_toffoliDepth_ge_3 (c : QCircuit)
+    (hWlo : 16 ≤ c.width) (hWhi : c.width ≤ 128) (hwf : c.wf = true)
+    (hcorr : ∀ x : BitVec 8,
+      gidneyValidScalar c.width c.prog.toList (packState8 c.width x 0#8) ∧
+      evalGatesState c.width c.prog.toList (packState8 c.width x 0#8) =
+        packState8 c.width x (aesSbox x)) :
+    3 ≤ c.toffoliDepth :=
+  Nat.le_trans
+    (aes_listToffoliDepth_ge_3 c.width c.prog.toList hWlo
+      (QProg.all_toList_lb (QGate.wf c.width) c.prog hwf) hcorr)
+    (listToffoliDepth_le_toffoliDepth c hWhi hwf)
+
+/-- **Fast `BTree`-Specialized Dillon (2010) Depth Lower Bound (`W ≤ 128`)**:
+    Immediate corollary of the width-unbounded `dillon2010_listToffoliDepth_ge_2` via
+    `listToffoliDepth_le_toffoliDepth`. -/
+theorem dillon2010_toffoliDepth_ge_2 (c : QCircuit)
+    (hWlo : 12 ≤ c.width) (hWhi : c.width ≤ 128) (hwf : c.wf = true)
+    (hcorr : ∀ x : BitVec 6,
+      gidneyValidScalar c.width c.prog.toList (packState6 c.width x 0#6) ∧
+      evalGatesState c.width c.prog.toList (packState6 c.width x 0#6) =
+        packState6 c.width x (dillon2010Sbox x)) :
+    2 ≤ c.toffoliDepth :=
+  Nat.le_trans
+    (dillon2010_listToffoliDepth_ge_2 c.width c.prog.toList hWlo
+      (QProg.all_toList_lb (QGate.wf c.width) c.prog hwf) hcorr)
+    (listToffoliDepth_le_toffoliDepth c hWhi hwf)
 
 end QuantumAES

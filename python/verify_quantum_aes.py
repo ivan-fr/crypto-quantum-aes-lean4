@@ -13,8 +13,12 @@ Verifies:
   4. Exhaustive bit-sliced simulation of all 19 data/*.json circuits (256/256 for AES, 64/64 for Dillon 2010),
      arbitrary-b verification for every C2 circuit, strict |0>-target precondition before every AND and
      postcondition after every AND_dg, clean ancilla uncomputation, and exact recount of all metrics.
-  5. 3-WAY BIT-FOR-BIT CROSS-FORMAT EQUIVALENCE:
-     data/*.json  ===  QuantumAES/Records/*.lean  ===  qasm/*.qasm  (19/19 exact matches).
+  5. 3-WAY BIT-FOR-BIT CROSS-FORMAT EQUIVALENCE & DYNAMIC OPENQASM 2.0 EXECUTION:
+     data/*.json  ===  QuantumAES/Records/*.lean  ===  qasm/*.qasm  (19/19 exact matches),
+     rejecting any stubbed `gate gidney_and_dg`, requiring `creg m[1];` on all 12 Gidney files,
+     and executing Python's exact Z[omega][1/2] 3-qubit state-vector interpreter DIRECTLY on the
+     parsed `gate gidney_and` Clifford+T body (12/12) and every inline 4-statement measurement-uncompute
+     block (`h / measure / if (m == 1) x / if (m == 1) cz`, 354/354).
   6. INDEPENDENT COMPLEX-AMPLITUDE & EXACT Z[omega][1/2] DYADIC STATE-VECTOR UNIT TESTS for:
      - 7-T Clifford+T Toffoli (CCX) on arbitrary entangled 4-qubit superpositions,
      - 4-T Gidney (2018) Fig. 4 AND AND 4-qubit T-depth-1 parallel Gidney AND (with clean |0> aux),
@@ -414,14 +418,159 @@ LEAN_GATE_RE = re.compile(
     r"\.x\s+(\d+)|\.cnot\s+(\d+)\s+(\d+)|\.toffoli\s+(\d+)\s+(\d+)\s+(\d+)|"
     r"\.gidneyAndDg\s+(\d+)\s+(\d+)\s+(\d+)|\.gidneyAnd\s+(\d+)\s+(\d+)\s+(\d+)"
 )
-QASM_GATE_RE = re.compile(
+QASM_SIMPLE_GATE_RE = re.compile(
     r"^(?:x\s+q\[(\d+)\]|cx\s+q\[(\d+)\],q\[(\d+)\]|ccx\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]|"
-    r"gidney_and\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]|gidney_and_dg\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]);$"
+    r"gidney_and\s+q\[(\d+)\],q\[(\d+)\],q\[(\d+)\]);$"
 )
 
 
-def verify_3way_sync() -> None:
+def _apply_prim3_dyc(st: list["Dyc"], op: tuple, m_reg: int) -> tuple[list["Dyc"], "Dyc | None"]:
+    kind, cond_m, q0, q1 = op
+    if cond_m is not None and cond_m != m_reg:
+        return st, None
+    if kind == "h":
+        mask = 1 << q0
+        out = [
+            D_INV_SQRT2 * (st[s ^ mask] - st[s]) if (s & mask) else D_INV_SQRT2 * (st[s] + st[s ^ mask])
+            for s in range(8)
+        ]
+        return out, None
+    if kind == "x":
+        mask = 1 << q0
+        return [st[s ^ mask] for s in range(8)], None
+    if kind in ("t", "tdg", "s", "sdg", "z"):
+        phase = {
+            "t": D_OMEGA,
+            "tdg": D_OMEGA_INV,
+            "s": D_I,
+            "sdg": -D_I,
+            "z": -D_ONE,
+        }[kind]
+        mask = 1 << q0
+        return [phase * st[s] if (s & mask) else st[s] for s in range(8)], None
+    if kind == "cx":
+        cm, tm = 1 << q0, 1 << q1
+        return [st[s ^ tm] if (s & cm) else st[s] for s in range(8)], None
+    if kind == "cz":
+        m0, m1 = 1 << q0, 1 << q1
+        return [-st[s] if ((s & m0) and (s & m1)) else st[s] for s in range(8)], None
+    if kind == "measure":
+        mask = 1 << q0
+        prob = D_ZERO
+        out = []
+        for s in range(8):
+            if (1 if (s & mask) else 0) == m_reg:
+                prob = prob + st[s].norm_sq()
+                out.append(D_SQRT2 * st[s])
+            else:
+                out.append(D_ZERO)
+        return out, prob
+    raise AssertionError(f"Unsupported parsed OpenQASM primitive: {op}")
+
+
+def _parse_and_verify_gidney_and_def(qasm_path: pathlib.Path, line: str) -> None:
+    m = re.match(r"^gate\s+(\w+)\s+([^{\s]+)\s*\{([^}]*)\}$", line)
+    assert m is not None, f"{qasm_path.name}: malformed gate definition: {line}"
+    gname, plist, body = m.group(1), m.group(2), m.group(3)
+    assert gname != "gidney_and_dg", f"{qasm_path.name}: forbidden stubbed gate gidney_and_dg!"
+    assert gname == "gidney_and", f"{qasm_path.name}: unexpected custom gate {gname}"
+    params = [p.strip() for p in plist.split(",")]
+    assert len(params) == 3 and len(set(params)) == 3, f"{qasm_path.name}: bad gate params {params}"
+    pmap = {p: i for i, p in enumerate(params)}
+
+    ops: list[tuple] = []
+    t_count = 0
+    for raw_stmt in body.split(";"):
+        stmt = raw_stmt.strip()
+        if not stmt:
+            continue
+        parts = stmt.split(None, 1)
+        assert len(parts) == 2, f"{qasm_path.name}: malformed gate body stmt: {stmt}"
+        opname, args_s = parts[0], parts[1].strip()
+        if opname in ("h", "t", "tdg", "s", "sdg", "x", "z"):
+            assert args_s in pmap, f"{qasm_path.name}: unknown qubit param {args_s}"
+            if opname in ("t", "tdg"):
+                t_count += 1
+            ops.append((opname, None, pmap[args_s], -1))
+        elif opname in ("cx", "cz"):
+            qargs = [x.strip() for x in args_s.split(",")]
+            assert len(qargs) == 2 and qargs[0] in pmap and qargs[1] in pmap and qargs[0] != qargs[1]
+            ops.append((opname, None, pmap[qargs[0]], pmap[qargs[1]]))
+        else:
+            raise AssertionError(f"{qasm_path.name}: unsupported op {opname} in gate gidney_and")
+    assert t_count == 4, f"{qasm_path.name}: expected 4 T/Tdg gates in gate gidney_and, got {t_count}"
+
+    # Dynamically execute parsed Clifford+T body in exact Z[omega][1/2] on all 4 basis states |a,b,0>
+    for a in (0, 1):
+        for b in (0, 1):
+            st = [D_ZERO] * 8
+            st[(b << 1) | a] = D_ONE
+            for op in ops:
+                st, _ = _apply_prim3_dyc(st, op, 0)
+            exp_idx = ((a & b) << 2) | (b << 1) | a
+            for s in range(8):
+                assert st[s] == (D_ONE if s == exp_idx else D_ZERO), (
+                    f"{qasm_path.name}: parsed gate gidney_and failed Z[omega][1/2] on |{a},{b},0>"
+                )
+
+
+def _parse_uncompute_stmt(line: str) -> tuple:
+    m = re.match(r"^(h|x|z)\s+q\[(\d+)\];$", line)
+    if m:
+        return (m.group(1), None, int(m.group(2)), -1)
+    m = re.match(r"^measure\s+q\[(\d+)\]\s*->\s*m\[0\];$", line)
+    if m:
+        return ("measure", None, int(m.group(1)), -1)
+    m = re.match(r"^if\s*\(m\s*==\s*([01])\)\s+(x|z|h)\s+q\[(\d+)\];$", line)
+    if m:
+        return (m.group(2), int(m.group(1)), int(m.group(3)), -1)
+    m = re.match(r"^if\s*\(m\s*==\s*([01])\)\s+(cz|cx)\s+q\[(\d+)\],q\[(\d+)\];$", line)
+    if m:
+        return (m.group(2), int(m.group(1)), int(m.group(3)), int(m.group(4)))
+    raise AssertionError(f"Malformed OpenQASM uncomputation statement: {line}")
+
+
+def _verify_parsed_uncompute_block(qasm_path: pathlib.Path, block_lines: list[str]) -> list:
+    raw_ops = [_parse_uncompute_stmt(s) for s in block_lines]
+    meas_ops = [op for op in raw_ops if op[0] == "measure"]
+    twoq_ops = [op for op in raw_ops if op[0] in ("cz", "cx")]
+    assert len(meas_ops) == 1 and len(twoq_ops) == 1, f"{qasm_path.name}: bad uncompute block {block_lines}"
+    wire_t = meas_ops[0][2]
+    wire_a, wire_b = twoq_ops[0][2], twoq_ops[0][3]
+    assert len({wire_a, wire_b, wire_t}) == 3, f"{qasm_path.name}: non-distinct wires in {block_lines}"
+    wmap = {wire_a: 0, wire_b: 1, wire_t: 2}
+    local_ops = []
+    for kind, cond_m, q0, q1 in raw_ops:
+        assert q0 in wmap and (q1 == -1 or q1 in wmap), f"{qasm_path.name}: stray wire in {block_lines}"
+        local_ops.append((kind, cond_m, wmap[q0], -1 if q1 == -1 else wmap[q1]))
+
+    # Execute parsed 4-statement sequence directly in exact Z[omega][1/2] on a nontrivial entangled state
+    alphas = [Dyc(1, -1, 2, 0, 1), Dyc(-2, 1, 0, 1, 1), Dyc(0, 3, -1, 2, 1), Dyc(2, 0, 1, -3, 1)]
+    psi_in = [D_ZERO] * 8
+    psi_want = [D_ZERO] * 8
+    norm_in = D_ZERO
+    for a in (0, 1):
+        for b in (0, 1):
+            ab = (b << 1) | a
+            psi_in[((a & b) << 2) | ab] = alphas[ab]
+            psi_want[ab] = alphas[ab]
+            norm_in = norm_in + alphas[ab].norm_sq()
+    for m_val in (0, 1):
+        st = list(psi_in)
+        got_prob = None
+        for op in local_ops:
+            st, prob = _apply_prim3_dyc(st, op, m_val)
+            if prob is not None:
+                got_prob = prob
+        assert got_prob == D_HALF * norm_in, f"{qasm_path.name}: Born prob != 1/2 in {block_lines}"
+        assert st == psi_want, f"{qasm_path.name}: parsed uncompute block failed recovery for m={m_val}"
+    return ["AND_dg", wire_a, wire_b, wire_t]
+
+
+def verify_3way_sync() -> tuple[int, int]:
     assert len(LEAN_SYNC_MAP) == 19
+    total_gidney_defs = 0
+    total_uncompute_blocks = 0
     for json_name, lean_name in LEAN_SYNC_MAP:
         data = json.loads((DATA_DIR / json_name).read_text(encoding="utf-8"))
         # 1. Parse Lean record
@@ -442,18 +591,48 @@ def verify_3way_sync() -> None:
                 lean_gates.append(["AND", int(m.group(10)), int(m.group(11)), int(m.group(12))])
         assert lean_gates == data["gates"], f"JSON <-> Lean desync on {json_name}"
 
-        # 2. Parse OpenQASM 2.0 record
+        # 2. Parse executable OpenQASM 2.0 record & dynamically execute parsed gate bodies / measurement blocks
         qasm_path = QASM_DIR / (pathlib.Path(json_name).stem + ".qasm")
         assert qasm_path.is_file(), f"Missing {qasm_path}"
+        is_gidney = (data["model"] == "gidney_and")
         qasm_w = None
+        saw_openqasm = False
+        saw_creg_m1 = False
+        saw_gidney_def = False
         qasm_gates = []
-        for line in qasm_path.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if s.startswith("qreg q["):
-                qasm_w = int(s[7 : s.index("]")])
+        code_lines = [
+            s for raw in qasm_path.read_text(encoding="utf-8").splitlines()
+            if (s := raw.strip()) and not s.startswith("//")
+        ]
+        idx = 0
+        while idx < len(code_lines):
+            s = code_lines[idx]
+            idx += 1
+            if s == "OPENQASM 2.0;":
+                saw_openqasm = True
+            elif s == 'include "qelib1.inc";':
                 continue
-            m = QASM_GATE_RE.match(s)
-            if m:
+            elif s.startswith("gate "):
+                _parse_and_verify_gidney_and_def(qasm_path, s)
+                saw_gidney_def = True
+                total_gidney_defs += 1
+            elif s.startswith("qreg q["):
+                assert s.endswith("];")
+                qasm_w = int(s[7:-2])
+            elif s == "creg m[1];":
+                saw_creg_m1 = True
+            elif s.startswith("gidney_and_dg"):
+                raise AssertionError(f"{qasm_path.name}: forbidden stubbed gidney_and_dg found!")
+            elif s.startswith("h q["):
+                assert is_gidney and saw_creg_m1, f"{qasm_path.name}: uncompute block without gidney_and + creg m[1];"
+                assert idx + 3 <= len(code_lines), f"{qasm_path.name}: truncated 4-stmt uncompute block"
+                block = [s, code_lines[idx], code_lines[idx + 1], code_lines[idx + 2]]
+                idx += 3
+                qasm_gates.append(_verify_parsed_uncompute_block(qasm_path, block))
+                total_uncompute_blocks += 1
+            else:
+                m = QASM_SIMPLE_GATE_RE.match(s)
+                assert m is not None, f"{qasm_path.name}: unrecognized OpenQASM statement: {s}"
                 if m.group(1) is not None:
                     qasm_gates.append(["X", int(m.group(1))])
                 elif m.group(2) is not None:
@@ -461,11 +640,14 @@ def verify_3way_sync() -> None:
                 elif m.group(4) is not None:
                     qasm_gates.append(["Toffoli", int(m.group(4)), int(m.group(5)), int(m.group(6))])
                 elif m.group(7) is not None:
+                    assert saw_gidney_def, f"{qasm_path.name}: gidney_and called before verified definition"
                     qasm_gates.append(["AND", int(m.group(7)), int(m.group(8)), int(m.group(9))])
-                elif m.group(10) is not None:
-                    qasm_gates.append(["AND_dg", int(m.group(10)), int(m.group(11)), int(m.group(12))])
+        assert saw_openqasm, f"{qasm_path.name}: missing OPENQASM 2.0;"
+        if is_gidney:
+            assert saw_creg_m1 and saw_gidney_def, f"{qasm_path.name}: missing creg m[1]; or gate gidney_and"
         assert qasm_w == data["width"], f"JSON <-> QASM width mismatch on {json_name}"
         assert qasm_gates == data["gates"], f"JSON <-> QASM gate-list desync on {json_name}"
+    return total_gidney_defs, total_uncompute_blocks
 
 
 # --- Independent Exact Z[omega][1/2] & Complex State-Vector Gadget Verification ---
@@ -694,12 +876,13 @@ def main() -> None:
                 f"{r['toffoli_depth'] * r['width']:>6}"
             )
 
-    verify_3way_sync()
+    n_gdefs, n_ublks = verify_3way_sync()
     verify_complex_quantum_gadgets()
     print(f"\n[PASS] SHA-256 manifests: 19/19 data/*.json & 19/19 qasm/*.qasm exact matches.")
     print(f"[PASS] From-scratch algebraic FIPS-197 AES (deg=7) & Dillon 2010 Open Butterfly (deg=4, APN delta=2) + FIDES equivalence verified.")
     print(f"[PASS] Functional & resource verification: {len(rows)}/{len(rows)} circuits PASSED.")
     print(f"[PASS] 3-way bit-for-bit cross-format sync (data/*.json === QuantumAES/Records/*.lean === qasm/*.qasm): 19/19 PASSED.")
+    print(f"[PASS] Dynamic Z[omega][1/2] execution of parsed OpenQASM `gate gidney_and` bodies ({n_gdefs}/{n_gdefs}) & inline measurement-uncompute blocks ({n_ublks}/{n_ublks}): PASSED.")
     print(f"[PASS] Exact Z[omega][1/2] & IEEE-754 complex state-vector gadget tests (7-T CCX, 4-T Gidney AND, 4q TD=1 AND, measurement-based AND_dg with P(m)=1/2): PASSED.")
 
 
